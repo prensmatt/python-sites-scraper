@@ -2,9 +2,21 @@
 from django.db import models
 
 
+SOURCE_CHOICES = [
+    ("milli.az", "Milli.az"),
+    ("big.az", "Big.az"),
+]
+
+
 class News(models.Model):
     url = models.URLField(max_length=1000, unique=True)
     title = models.CharField(max_length=300)
+    source = models.CharField(
+        max_length=20,
+        choices=SOURCE_CHOICES,
+        default="milli.az",
+        db_index=True,
+    )
     published_at = models.DateTimeField(null=True, blank=True)
     description = models.TextField(blank=True)
     content = models.TextField(blank=True)
@@ -12,7 +24,7 @@ class News(models.Model):
     scraped_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"[{self.pk}] {self.title}"
+        return f"[{self.pk}] [{self.source}] {self.title}"
 
 
 class UpdatedNews(models.Model):
@@ -35,6 +47,12 @@ class UpdatedNews(models.Model):
 class ArchivedNews(models.Model):
     url = models.URLField(max_length=1000, unique=True)
     title = models.CharField(max_length=300)
+    source = models.CharField(
+        max_length=20,
+        choices=SOURCE_CHOICES,
+        default="milli.az",
+        db_index=True,
+    )
     published_at = models.DateTimeField(null=True, blank=True)
     description = models.TextField(blank=True)
     content = models.TextField(blank=True)
@@ -43,7 +61,7 @@ class ArchivedNews(models.Model):
     archived_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"[ARCHIVED] {self.title}"
+        return f"[ARCHIVED] [{self.source}] {self.title}"
 
 
 class Keyword(models.Model):
@@ -64,10 +82,16 @@ class NewsKeywordCombination(models.Model):
         on_delete=models.CASCADE,
         related_name="news_combinations"
     )
+    source = models.CharField(
+        max_length=20,
+        choices=SOURCE_CHOICES,
+        default="milli.az",
+        db_index=True,
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f"{self.news_id} - {self.keyword.name}"
+        return f"{self.news_id} - {self.keyword.name} [{self.source}]"
 
 
 class SubscriberKeyword(models.Model):
@@ -106,8 +130,6 @@ class TelegramNotification(models.Model):
 
     def __str__(self):
         return f"{self.news_id} -> {self.chat_id}"
-
-
 
 
 class EmailNotification(models.Model):

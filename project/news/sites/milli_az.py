@@ -4,12 +4,12 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import django
 import requests
 from bs4 import BeautifulSoup
-from django.db import transaction
 from django.utils import timezone
 
 
@@ -46,6 +46,12 @@ from email_bot.dispatcher import notify_email_subscribers
 # CONFIGURATION
 # --------------------------------------------------
 
+SOURCE = "milli.az"
+
+SITEMAP_URL = "https://news.milli.az/sitemap-news.xml"
+
+ALLOWED_HOST = "milli.az"
+
 KEYWORDS = [
     "iqtisadiyyat",
     "məhkəmə",
@@ -54,7 +60,7 @@ KEYWORDS = [
     "idman",
     "ronaldo",
     "real_madrid",
-    "futbolçu"
+    "futbolçu",
 ]
 
 
@@ -79,11 +85,40 @@ DATE_PATTERN = re.compile(
 )
 
 
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/158.0.0.0 Safari/537.36"
+    )
+}
+
+
+# --------------------------------------------------
+# DOMAIN VALIDATION
+# --------------------------------------------------
+
+def is_milli_url(url):
+
+    hostname = urlparse(url).hostname
+
+    if not hostname:
+        return False
+
+    hostname = hostname.lower()
+
+    return (
+        hostname == ALLOWED_HOST
+        or hostname.endswith("." + ALLOWED_HOST)
+    )
+
+
 # --------------------------------------------------
 # TEXT NORMALIZATION
 # --------------------------------------------------
 
 def normalize_az(text: str) -> str:
+
     return (
         (text or "")
         .replace("İ", "i")
@@ -98,6 +133,7 @@ def normalize_az(text: str) -> str:
 # --------------------------------------------------
 
 def parse_milli_html_date(raw: str):
+
     match = DATE_PATTERN.match(raw or "")
 
     if not match:
@@ -115,6 +151,7 @@ def parse_milli_html_date(raw: str):
         return None
 
     try:
+
         naive_dt = datetime(
             year,
             month,
@@ -137,9 +174,11 @@ def parse_milli_html_date(raw: str):
 # --------------------------------------------------
 
 def seed_keywords() -> dict[str, Keyword]:
+
     kw_map: dict[str, Keyword] = {}
 
     for raw_kw in KEYWORDS:
+
         clean_name = normalize_az(raw_kw)[:50]
 
         if not clean_name:
@@ -169,7 +208,7 @@ def sync_news_keywords(
         f"{news_obj.content}"
     )
 
-    matched_keywords: list[Keyword] = []
+    matched_keywords = []
 
     for kw_name, kw_obj in kw_map.items():
 
@@ -178,6 +217,9 @@ def sync_news_keywords(
             NewsKeywordCombination.objects.get_or_create(
                 news=news_obj,
                 keyword=kw_obj,
+                defaults={
+                    "source": SOURCE,
+                },
             )
 
             matched_keywords.append(kw_obj)
@@ -186,106 +228,98 @@ def sync_news_keywords(
 
 
 # --------------------------------------------------
-# ARCHIVE EXCESS NEWS
+# ARCHIVE EXCESS MILLI.AZ NEWS
 # --------------------------------------------------
 
-def archive_excess_news(keep_latest: int = 20) -> int:
+def archive_excess_news(keep_latest=20):
 
-    ordered_qs = News.objects.order_by(
-        "-published_at",
-        "-scraped_at",
-        "-id",
-    )
-
-    overflow_ids = list(
-        ordered_qs.values_list("id", flat=True)[keep_latest:]
-    )
-
-    if not overflow_ids:
-        return 0
-
-    overflow_qs = News.objects.filter(id__in=overflow_ids)
-
-    moved_count = 0
-
-    with transaction.atomic():
-
-        for item in overflow_qs.iterator(chunk_size=100):
-
-            ArchivedNews.objects.get_or_create(
-                url=item.url,
-                defaults={
-                    "title": item.title,
-                    "published_at": item.published_at,
-                    "description": item.description,
-                    "content": item.content,
-                    "img_url": item.img_url,
-                    "scraped_at": item.scraped_at,
-                },
-            )
-
-            moved_count += 1
-
-        overflow_qs.delete()
-
-    return moved_count
-
-
-# --------------------------------------------------
-# MAIN SCRAPER
-# --------------------------------------------------
-
-def main(limit: int = 20, keep_latest: int = 20):
-
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) "
-            "Chrome/158.0.0.0 Safari/537.36"
+    news_items = list(
+        News.objects.filter(
+            source=SOURCE
+        ).order_by(
+            "-published_at",
+            "-scraped_at",
+            "-id",
         )
-    }
+    )
 
-    # Prepare keywords
-    kw_map = seed_keywords()
+    excess_news = news_items[keep_latest:]
 
-    # Find existing article URLs
+    archived_count = 0
+
+    for news in excess_news:
+
+        ArchivedNews.objects.update_or_create(
+            url=news.url,
+            defaults={
+                "title": news.title,
+                "source": SOURCE,
+                "published_at": news.published_at,
+                "description": news.description,
+                "content": news.content,
+                "img_url": news.img_url,
+                "scraped_at": news.scraped_at,
+            },
+        )
+
+        news.delete()
+        archived_count += 1
+
+    return archived_count
+
+
+# --------------------------------------------------
+# GET NEW URLS FROM SITEMAP
+# --------------------------------------------------
+
+def get_new_article_urls(limit=20):
+
     seen_urls = set(
         News.objects.values_list("url", flat=True)
     ) | set(
         ArchivedNews.objects.values_list("url", flat=True)
     )
 
-    # Fetch sitemap
-    rss_url = "https://news.milli.az/sitemap-news.xml"
-
-    r = requests.get(
-        rss_url,
-        headers=headers,
+    response = requests.get(
+        SITEMAP_URL,
+        headers=HEADERS,
         timeout=15,
     )
 
-    r.raise_for_status()
+    response.raise_for_status()
 
-    soup = BeautifulSoup(r.text, "xml")
+    soup = BeautifulSoup(
+        response.text,
+        "xml",
+    )
 
-    urls = soup.find_all("url")[:limit]
+    urls = soup.find_all("url")
 
-    sitemap_titles: dict[str, str] = {}
-    new_url_list: list[str] = []
+    new_url_list = []
+    sitemap_titles = {}
 
     skipped_count = 0
+    invalid_domain_count = 0
 
-    # Collect new article URLs
     for item in urls:
 
         loc = item.find("loc")
 
-        if not loc or not loc.get_text(strip=True):
+        if not loc:
             continue
 
         article_url = loc.get_text(strip=True)
 
+        if not article_url:
+            continue
+
+        if not is_milli_url(article_url):
+
+            invalid_domain_count += 1
+            continue
+
         if article_url in seen_urls:
+
             skipped_count += 1
             continue
 
@@ -303,137 +337,213 @@ def main(limit: int = 20, keep_latest: int = 20):
 
         seen_urls.add(article_url)
 
+        if len(new_url_list) >= limit:
+            break
+
     print(
-        f"Sitemap checked: {len(urls)} | "
-        f"Skipped already in DB: {skipped_count} | "
-        f"New to fetch: {len(new_url_list)}"
+        f"Sitemap articles: {len(urls)}"
     )
 
-    # Fetch and process articles
+    print(
+        f"Already in database: {skipped_count}"
+    )
+
+    print(
+        f"Rejected non-Milli URLs: {invalid_domain_count}"
+    )
+
+    print(
+        f"New Milli.az articles: {len(new_url_list)}"
+    )
+
+    return new_url_list, sitemap_titles
+
+
+# --------------------------------------------------
+# EXTRACT ARTICLE
+# --------------------------------------------------
+
+def extract_article(article_soup, article_url, sitemap_title):
+
+    # ----------------------------------------------
+    # TITLE
+    # ----------------------------------------------
+
+    meta_title = article_soup.find(
+        "meta",
+        attrs={"name": "title"},
+    )
+
+    og_title = article_soup.find(
+        "meta",
+        attrs={"property": "og:title"},
+    )
+
+    h1_title = article_soup.find("h1")
+
+    title = (
+        (
+            meta_title.get("content", "").strip()
+            if meta_title and meta_title.get("content")
+            else ""
+        )
+        or (
+            og_title.get("content", "").strip()
+            if og_title and og_title.get("content")
+            else ""
+        )
+        or (
+            h1_title.get_text(" ", strip=True)
+            if h1_title
+            else ""
+        )
+        or sitemap_title
+    )[:300]
+
+    # ----------------------------------------------
+    # DESCRIPTION
+    # ----------------------------------------------
+
+    meta_desc = article_soup.find(
+        "meta",
+        attrs={"name": "description"},
+    )
+
+    description = (
+        meta_desc.get("content", "").strip()
+        if meta_desc and meta_desc.get("content")
+        else ""
+    )
+
+    # ----------------------------------------------
+    # CONTENT
+    # ----------------------------------------------
+
+    content_tag = article_soup.find(
+        class_="article_text"
+    )
+
+    content = (
+        content_tag.get_text("\n", strip=True)
+        if content_tag
+        else ""
+    )
+
+    # ----------------------------------------------
+    # IMAGE
+    # ----------------------------------------------
+
+    img_tag = article_soup.find(
+        "img",
+        class_="content-img",
+    )
+
+    img_url = (
+        img_tag.get("src", "").strip() or None
+        if img_tag
+        else None
+    )
+
+    # ----------------------------------------------
+    # PUBLICATION DATE
+    # ----------------------------------------------
+
+    published_at_tag = article_soup.find(
+        class_="date-info"
+    )
+
+    raw_date = (
+        published_at_tag.get_text(" ", strip=True)
+        if published_at_tag
+        else ""
+    )
+
+    published_at = parse_milli_html_date(raw_date)
+
+    return {
+        "title": title,
+        "published_at": published_at,
+        "description": description,
+        "content": content,
+        "img_url": img_url,
+        "source": SOURCE,
+    }
+
+
+# --------------------------------------------------
+# MAIN SCRAPER
+# --------------------------------------------------
+
+def main(limit: int = 20, keep_latest: int = 20):
+
+    print("\nStarting Milli.az scraper...\n")
+
+    kw_map = seed_keywords()
+
+    new_url_list, sitemap_titles = get_new_article_urls(
+        limit=limit
+    )
+
+    created_count = 0
+    error_count = 0
+    rejected_redirects = 0
+
     with requests.Session() as session:
 
-        session.headers.update(headers)
+        session.headers.update(HEADERS)
 
         for article_url in new_url_list:
 
             try:
-                res = session.get(
+
+                response = session.get(
                     article_url,
                     timeout=15,
                 )
 
-                res.raise_for_status()
+                response.raise_for_status()
 
-            except requests.RequestException as exc:
+                if not is_milli_url(response.url):
 
-                print(
-                    f"[ERROR] Failed to fetch "
-                    f"{article_url}: {exc}"
+                    rejected_redirects += 1
+
+                    print(
+                        f"[SKIPPED] Redirected outside Milli.az: "
+                        f"{article_url} -> {response.url}"
+                    )
+
+                    continue
+
+                article_soup = BeautifulSoup(
+                    response.text,
+                    "html.parser",
                 )
 
-                continue
-
-            article_soup = BeautifulSoup(
-                res.text,
-                "html.parser",
-            )
-
-            # Extract title
-            meta_title = article_soup.find(
-                "meta",
-                attrs={"name": "title"},
-            )
-
-            og_title = article_soup.find(
-                "meta",
-                attrs={"property": "og:title"},
-            )
-
-            h1_title = article_soup.find("h1")
-
-            title = (
-                (
-                    meta_title.get("content", "").strip()
-                    if meta_title and meta_title.get("content")
-                    else ""
+                data = extract_article(
+                    article_soup,
+                    article_url,
+                    sitemap_titles.get(article_url, article_url),
                 )
-                or (
-                    og_title.get("content", "").strip()
-                    if og_title and og_title.get("content")
-                    else ""
+
+                if not data["title"]:
+
+                    print(
+                        f"[SKIPPED] Article without title: {article_url}"
+                    )
+
+                    continue
+
+                data["source"] = SOURCE
+
+                news_obj, created = News.objects.get_or_create(
+                    url=article_url,
+                    defaults=data,
                 )
-                or (
-                    h1_title.get_text(" ", strip=True)
-                    if h1_title
-                    else ""
-                )
-                or sitemap_titles.get(article_url, "")
-            )[:300]
 
-            # Extract description
-            meta_desc = article_soup.find(
-                "meta",
-                attrs={"name": "description"},
-            )
+                if not created:
+                    continue
 
-            description = (
-                meta_desc.get("content", "").strip()
-                if meta_desc and meta_desc.get("content")
-                else ""
-            )
-
-            # Extract article content
-            content_tag = article_soup.find(
-                class_="article_text"
-            )
-
-            content = (
-                content_tag.get_text("\n", strip=True)
-                if content_tag
-                else ""
-            )
-
-            # Extract image
-            img_tag = article_soup.find(
-                "img",
-                class_="content-img",
-            )
-
-            img_url = (
-                img_tag.get("src", "").strip() or None
-                if img_tag
-                else None
-            )
-
-            # Extract publication date
-            published_at_tag = article_soup.find(
-                class_="date-info"
-            )
-
-            raw_date = (
-                published_at_tag.get_text(" ", strip=True)
-                if published_at_tag
-                else ""
-            )
-
-            published_at = parse_milli_html_date(
-                raw_date
-            )
-
-            # Save article
-            news_obj, created = News.objects.get_or_create(
-                url=article_url,
-                defaults={
-                    "title": title,
-                    "published_at": published_at,
-                    "description": description,
-                    "content": content,
-                    "img_url": img_url,
-                },
-            )
-
-            # Process newly created articles
-            if created:
+                created_count += 1
 
                 matched_kws = sync_news_keywords(
                     news_obj,
@@ -441,33 +551,82 @@ def main(limit: int = 20, keep_latest: int = 20):
                 )
 
                 print(
-                    f"[CREATED] id={news_obj.pk} | "
-                    f"keywords={[k.name for k in matched_kws]} | "
-                    f"{news_obj.title[:60]}"
+                    f"\n[CREATED] id={news_obj.pk}"
                 )
 
-                # Send Telegram notifications
+                print(
+                    f"Source: {news_obj.source}"
+                )
+
+                print(
+                    f"Published: {news_obj.published_at}"
+                )
+
+                print(
+                    f"Keywords: {[k.name for k in matched_kws]}"
+                )
+
+                print(
+                    f"Title: {news_obj.title[:100]}"
+                )
+
                 notify_telegram_subscribers(
                     news_obj,
                     matched_kws,
                 )
 
-                # Send email notifications
                 notify_email_subscribers(
                     news_obj,
                     matched_kws,
                 )
 
-    # Archive excess articles
+            except requests.RequestException as exc:
+
+                error_count += 1
+
+                print(
+                    f"[ERROR] Failed to fetch "
+                    f"{article_url}: {exc}"
+                )
+
+            except Exception as exc:
+
+                error_count += 1
+
+                print(
+                    f"[ERROR] Processing {article_url}: {exc}"
+                )
+
+    # ----------------------------------------------
+    # ARCHIVING
+    # ----------------------------------------------
+
     archived_count = archive_excess_news(
         keep_latest=keep_latest
     )
 
+    # ----------------------------------------------
+    # SUMMARY
+    # ----------------------------------------------
+
+    print("\n--------------------------------")
+    print("Milli.az scraping completed.")
+    print(f"New articles: {created_count}")
+    print(f"Rejected redirects: {rejected_redirects}")
+    print(f"Archived articles: {archived_count}")
+    print(f"Errors: {error_count}")
+
     print(
-        f"Active News: {News.objects.count()} | "
-        f"Archived this run: {archived_count} | "
-        f"Total ArchivedNews: {ArchivedNews.objects.count()}"
+        "Active Milli.az articles:",
+        News.objects.filter(source=SOURCE).count(),
     )
+
+    print(
+        "Archived Milli.az articles:",
+        ArchivedNews.objects.filter(source=SOURCE).count(),
+    )
+
+    print("--------------------------------\n")
 
 
 # --------------------------------------------------

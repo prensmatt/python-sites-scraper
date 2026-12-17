@@ -17,11 +17,17 @@ from .models import (
 @admin.register(News)
 class NewsAdmin(admin.ModelAdmin):
     list_display = (
-        "id", "title", "url", "published_at", "scraped_at", "img_url"
+        "id",
+        "source",
+        "title",
+        "url",
+        "published_at",
+        "scraped_at",
     )
     search_fields = ("title", "url", "description", "content")
-    list_filter = ("published_at", "scraped_at")
-    ordering = ("-published_at", "-id")
+    list_filter = ("source", "published_at", "scraped_at")
+    raw_id_fields = ()
+    ordering = ("-published_at", "-scraped_at", "-id")
 
 
 @admin.register(UpdatedNews)
@@ -36,12 +42,17 @@ class UpdatedNewsAdmin(admin.ModelAdmin):
 @admin.register(ArchivedNews)
 class ArchivedNewsAdmin(admin.ModelAdmin):
     list_display = (
-        "id", "title", "url", "published_at",
-        "scraped_at", "img_url", "archived_at"
+        "id",
+        "source",
+        "title",
+        "url",
+        "published_at",
+        "scraped_at",
+        "archived_at",
     )
     search_fields = ("title", "url", "description", "content")
-    list_filter = ("published_at", "scraped_at", "archived_at")
-    ordering = ("-archived_at", "-id")
+    list_filter = ("source", "published_at", "scraped_at", "archived_at")
+    ordering = ("-published_at", "-archived_at", "-id")
 
 
 @admin.register(Keyword)
@@ -53,9 +64,15 @@ class KeywordAdmin(admin.ModelAdmin):
 
 @admin.register(NewsKeywordCombination)
 class NewsKeywordCombinationAdmin(admin.ModelAdmin):
-    list_display = ("id", "news", "keyword", "created_at")
+    list_display = (
+        "id",
+        "source",
+        "news",
+        "keyword",
+        "created_at",
+    )
     search_fields = ("news__title", "news__url", "keyword__name")
-    list_filter = ("created_at", "keyword")
+    list_filter = ("source", "created_at", "keyword")
     raw_id_fields = ("news", "keyword")
     ordering = ("-created_at", "-id")
 
