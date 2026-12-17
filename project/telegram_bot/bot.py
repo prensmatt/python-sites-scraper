@@ -7,6 +7,7 @@ from telegram.ext import (
 )
 from django.conf import settings
 from asgiref.sync import sync_to_async
+from django.db import transaction
 
 from news.models import Keyword, SubscriberKeyword
 
@@ -17,48 +18,82 @@ from email_bot.commands import (
 )
 
 
+MAX_TELEGRAM_KEYWORDS = 5
+
+
 # --------------------------------------------------
-# START COMMAND
+# DATABASE OPERATIONS
 # --------------------------------------------------
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+def subscribe_telegram_keyword(chat_id, keyword_name):
+    with transaction.atomic():
+        keyword, _ = Keyword.objects.get_or_create(
+            name=keyword_name
+        )
+
+        existing = SubscriberKeyword.objects.filter(
+            chat_id=chat_id,
+            keyword=keyword,
+        ).exists()
+
+        if existing:
+            return "already", keyword.name
+
+        count = SubscriberKeyword.objects.filter(
+            chat_id=chat_id
+        ).count()
+
+        if count >= MAX_TELEGRAM_KEYWORDS:
+            return "limit", count
+
+        SubscriberKeyword.objects.create(
+            chat_id=chat_id,
+            keyword=keyword,
+        )
+
+        return "created", keyword.name
+
+
+# --------------------------------------------------
+# START
+# --------------------------------------------------
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
 
     await update.message.reply_text(
         f"Welcome to News Notification Bot!\n\n"
         f"Your Telegram Chat ID: {chat_id}\n\n"
+        f"You can subscribe to up to 5 custom keywords.\n"
         f"Use /help to see available commands."
     )
 
 
 # --------------------------------------------------
-# HELP COMMAND
+# HELP
 # --------------------------------------------------
 
-async def help_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = """
 Available commands:
 
 GENERAL:
- /start - Start the bot
- /help - Show commands
- /keywords - Show available keywords
+/start - Start the bot
+/help - Show commands
+/keywords - Show available keywords
 
 TELEGRAM SUBSCRIPTIONS:
- /subscribe keyword
- /unsubscribe keyword
- /mysubscriptions
+/subscribe keyword
+/unsubscribe keyword
+/mysubscriptions
+
+Maximum: 5 keywords per Telegram user.
+You can use custom and multi-word keywords.
 
 EMAIL SUBSCRIPTIONS:
- /subscribe_email email keyword
- /unsubscribe_email email keyword
- /my_email_subscriptions email
+/subscribe_email email keyword
+/unsubscribe_email email keyword
+/my_email_subscriptions email
 """
 
     await update.message.reply_text(message)
@@ -68,24 +103,17 @@ EMAIL SUBSCRIPTIONS:
 # SHOW KEYWORDS
 # --------------------------------------------------
 
-async def keywords_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def keywords_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keywords = await sync_to_async(list)(
         Keyword.objects.values_list("name", flat=True)
     )
 
     if not keywords:
-        await update.message.reply_text(
-            "No keywords available."
-        )
+        await update.message.reply_text("No keywords available.")
         return
 
     message = "Available keywords:\n\n"
-
-    for keyword in keywords:
-        message += f"- {keyword}\n"
+    message += "\n".join(f"- {keyword}" for keyword in keywords)
 
     await update.message.reply_text(message)
 
@@ -94,40 +122,36 @@ async def keywords_command(
 # TELEGRAM SUBSCRIBE
 # --------------------------------------------------
 
-async def subscribe(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-    if len(context.args) != 1:
+async def subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
         await update.message.reply_text(
-            "Usage: /subscribe keyword"
+            "Usage: /subscribe keyword\n"
+            "Example: /subscribe artificial intelligence"
         )
         return
 
-    keyword_name = context.args[0].strip().lower()
+    keyword_name = " ".join(context.args).strip().lower()
     chat_id = str(update.effective_chat.id)
 
-    keyword = await sync_to_async(
-        Keyword.objects.filter(name=keyword_name).first
-    )()
-
-    if keyword is None:
-        await update.message.reply_text(
-            "Keyword not found."
-        )
+    if not keyword_name:
+        await update.message.reply_text("Keyword cannot be empty.")
         return
 
-    _, created = await sync_to_async(
-        SubscriberKeyword.objects.get_or_create
-    )(
-        chat_id=chat_id,
-        keyword=keyword,
-    )
+    status, result = await sync_to_async(
+        subscribe_telegram_keyword
+    )(chat_id, keyword_name)
 
-    if created:
-        message = f"Subscribed to {keyword.name}."
+    if status == "created":
+        message = f"Successfully subscribed to '{result}'."
+
+    elif status == "already":
+        message = f"You are already subscribed to '{result}'."
+
     else:
-        message = f"Already subscribed to {keyword.name}."
+        message = (
+            f"Subscription limit reached ({MAX_TELEGRAM_KEYWORDS}).\n"
+            "Unsubscribe from a keyword before adding another."
+        )
 
     await update.message.reply_text(message)
 
@@ -136,17 +160,14 @@ async def subscribe(
 # TELEGRAM UNSUBSCRIBE
 # --------------------------------------------------
 
-async def unsubscribe(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-    if len(context.args) != 1:
+async def unsubscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.args:
         await update.message.reply_text(
             "Usage: /unsubscribe keyword"
         )
         return
 
-    keyword_name = context.args[0].strip().lower()
+    keyword_name = " ".join(context.args).strip().lower()
     chat_id = str(update.effective_chat.id)
 
     deleted, _ = await sync_to_async(
@@ -157,7 +178,7 @@ async def unsubscribe(
     )()
 
     if deleted:
-        message = f"Unsubscribed from {keyword_name}."
+        message = f"Unsubscribed from '{keyword_name}'."
     else:
         message = "Subscription not found."
 
@@ -165,13 +186,10 @@ async def unsubscribe(
 
 
 # --------------------------------------------------
-# SHOW TELEGRAM SUBSCRIPTIONS
+# MY TELEGRAM SUBSCRIPTIONS
 # --------------------------------------------------
 
-async def mysubscriptions(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def mysubscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = str(update.effective_chat.id)
 
     subscriptions = await sync_to_async(list)(
@@ -189,10 +207,12 @@ async def mysubscriptions(
         )
         return
 
-    message = "Your Telegram subscriptions:\n\n"
+    message = (
+        f"Your Telegram subscriptions "
+        f"({len(subscriptions)}/{MAX_TELEGRAM_KEYWORDS}):\n\n"
+    )
 
-    for keyword in subscriptions:
-        message += f"- {keyword}\n"
+    message += "\n".join(f"- {keyword}" for keyword in subscriptions)
 
     await update.message.reply_text(message)
 
@@ -201,10 +221,7 @@ async def mysubscriptions(
 # EMAIL SUBSCRIBE
 # --------------------------------------------------
 
-async def subscribe_email_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def subscribe_email_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(context.args) != 2:
         await update.message.reply_text(
             "Usage: /subscribe_email email keyword"
@@ -213,10 +230,7 @@ async def subscribe_email_command(
 
     email, keyword = context.args
 
-    success, message = await subscribe_email(
-        email,
-        keyword,
-    )
+    success, message = await subscribe_email(email, keyword)
 
     await update.message.reply_text(message)
 
@@ -225,10 +239,7 @@ async def subscribe_email_command(
 # EMAIL UNSUBSCRIBE
 # --------------------------------------------------
 
-async def unsubscribe_email_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+async def unsubscribe_email_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(context.args) != 2:
         await update.message.reply_text(
             "Usage: /unsubscribe_email email keyword"
@@ -237,16 +248,13 @@ async def unsubscribe_email_command(
 
     email, keyword = context.args
 
-    success, message = await unsubscribe_email(
-        email,
-        keyword,
-    )
+    success, message = await unsubscribe_email(email, keyword)
 
     await update.message.reply_text(message)
 
 
 # --------------------------------------------------
-# SHOW EMAIL SUBSCRIPTIONS
+# MY EMAIL SUBSCRIPTIONS
 # --------------------------------------------------
 
 async def my_email_subscriptions_command(
@@ -269,12 +277,8 @@ async def my_email_subscriptions_command(
         )
         return
 
-    message = (
-        f"Email subscriptions for {email}:\n\n"
-    )
-
-    for keyword in subscriptions:
-        message += f"- {keyword}\n"
+    message = f"Email subscriptions for {email}:\n\n"
+    message += "\n".join(f"- {keyword}" for keyword in subscriptions)
 
     await update.message.reply_text(message)
 
@@ -284,59 +288,28 @@ async def my_email_subscriptions_command(
 # --------------------------------------------------
 
 def create_bot():
-
     application = (
         Application.builder()
         .token(settings.TELEGRAM_BOT_TOKEN)
         .build()
     )
 
-    # General commands
-    application.add_handler(
-        CommandHandler("start", start)
-    )
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(CommandHandler("keywords", keywords_command))
+
+    application.add_handler(CommandHandler("subscribe", subscribe))
+    application.add_handler(CommandHandler("unsubscribe", unsubscribe))
+    application.add_handler(CommandHandler("mysubscriptions", mysubscriptions))
 
     application.add_handler(
-        CommandHandler("help", help_command)
+        CommandHandler("subscribe_email", subscribe_email_command)
     )
-
     application.add_handler(
-        CommandHandler("keywords", keywords_command)
+        CommandHandler("unsubscribe_email", unsubscribe_email_command)
     )
-
-    # Telegram subscription commands
     application.add_handler(
-        CommandHandler("subscribe", subscribe)
-    )
-
-    application.add_handler(
-        CommandHandler("unsubscribe", unsubscribe)
-    )
-
-    application.add_handler(
-        CommandHandler("mysubscriptions", mysubscriptions)
-    )
-
-    # Email subscription commands
-    application.add_handler(
-        CommandHandler(
-            "subscribe_email",
-            subscribe_email_command,
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "unsubscribe_email",
-            unsubscribe_email_command,
-        )
-    )
-
-    application.add_handler(
-        CommandHandler(
-            "my_email_subscriptions",
-            my_email_subscriptions_command,
-        )
+        CommandHandler("my_email_subscriptions", my_email_subscriptions_command)
     )
 
     return application

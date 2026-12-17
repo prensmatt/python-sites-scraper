@@ -52,6 +52,9 @@ KEYWORDS = [
     "səhiyyə",
     "texnologiya",
     "idman",
+    "ronaldo",
+    "real_madrid",
+    "futbolçu"
 ]
 
 

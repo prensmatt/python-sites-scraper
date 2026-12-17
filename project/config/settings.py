@@ -195,6 +195,6 @@ CELERY_ENABLE_UTC = True
 CELERY_BEAT_SCHEDULE = {
     "scrape-news-every-15-minutes": {
         "task": "news.tasks.scrape_news",
-        "schedule": 300.0,
+        "schedule": 900.0,
     },
 }
