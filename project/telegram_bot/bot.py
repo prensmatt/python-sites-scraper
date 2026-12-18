@@ -1,4 +1,3 @@
-
 from telegram import Update
 from telegram.ext import (
     Application,
@@ -10,6 +9,8 @@ from asgiref.sync import sync_to_async
 from django.db import transaction
 
 from news.models import Keyword, SubscriberKeyword
+from news.services.keyword_normalizer import normalize_keyword
+from news.services.keyword_resolver import resolve_keyword
 
 from email_bot.commands import (
     subscribe_email,
@@ -27,9 +28,17 @@ MAX_TELEGRAM_KEYWORDS = 5
 
 def subscribe_telegram_keyword(chat_id, keyword_name):
     with transaction.atomic():
-        keyword, _ = Keyword.objects.get_or_create(
-            name=keyword_name
-        )
+        keyword = resolve_keyword(keyword_name)
+
+        if keyword is None:
+            normalized = normalize_keyword(keyword_name)
+
+            if not normalized:
+                return "invalid", None
+
+            keyword, _ = Keyword.objects.get_or_create(
+                name=normalized
+            )
 
         existing = SubscriberKeyword.objects.filter(
             chat_id=chat_id,
@@ -130,7 +139,7 @@ async def subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    keyword_name = " ".join(context.args).strip().lower()
+    keyword_name = " ".join(context.args).strip()
     chat_id = str(update.effective_chat.id)
 
     if not keyword_name:
@@ -146,6 +155,9 @@ async def subscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif status == "already":
         message = f"You are already subscribed to '{result}'."
+
+    elif status == "invalid":
+        message = "Keyword cannot be empty."
 
     else:
         message = (
@@ -167,18 +179,24 @@ async def unsubscribe(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    keyword_name = " ".join(context.args).strip().lower()
+    keyword_name = " ".join(context.args).strip()
     chat_id = str(update.effective_chat.id)
+
+    keyword = await sync_to_async(resolve_keyword)(keyword_name)
+
+    if keyword is None:
+        await update.message.reply_text("Subscription not found.")
+        return
 
     deleted, _ = await sync_to_async(
         SubscriberKeyword.objects.filter(
             chat_id=chat_id,
-            keyword__name=keyword_name,
+            keyword=keyword,
         ).delete
     )()
 
     if deleted:
-        message = f"Unsubscribed from '{keyword_name}'."
+        message = f"Unsubscribed from '{keyword.name}'."
     else:
         message = "Subscription not found."
 

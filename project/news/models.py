@@ -173,3 +173,15 @@ class EmailSubscriberKeyword(models.Model):
 
     def __str__(self):
         return f"{self.email} -> {self.keyword.name}"
+
+class KeywordAlias(models.Model):
+    keyword = models.ForeignKey(
+        Keyword,
+        on_delete=models.CASCADE,
+        related_name="aliases",
+    )
+    alias = models.CharField(max_length=100, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.alias} -> {self.keyword.name}"

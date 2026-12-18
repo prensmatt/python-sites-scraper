@@ -38,6 +38,8 @@ from news.models import (
     NewsKeywordCombination,
 )
 
+from news.services.news_keyword_matcher import sync_news_keywords
+
 from telegram_bot.dispatcher import notify_telegram_subscribers
 from email_bot.dispatcher import notify_email_subscribers
 
@@ -191,40 +193,6 @@ def seed_keywords() -> dict[str, Keyword]:
         kw_map[clean_name] = kw_obj
 
     return kw_map
-
-
-# --------------------------------------------------
-# NEWS KEYWORD MATCHING
-# --------------------------------------------------
-
-def sync_news_keywords(
-    news_obj: News,
-    kw_map: dict[str, Keyword],
-) -> list[Keyword]:
-
-    haystack = normalize_az(
-        f"{news_obj.title} "
-        f"{news_obj.description} "
-        f"{news_obj.content}"
-    )
-
-    matched_keywords = []
-
-    for kw_name, kw_obj in kw_map.items():
-
-        if kw_name in haystack:
-
-            NewsKeywordCombination.objects.get_or_create(
-                news=news_obj,
-                keyword=kw_obj,
-                defaults={
-                    "source": SOURCE,
-                },
-            )
-
-            matched_keywords.append(kw_obj)
-
-    return matched_keywords
 
 
 # --------------------------------------------------
@@ -478,7 +446,7 @@ def main(limit: int = 20, keep_latest: int = 20):
 
     print("\nStarting Milli.az scraper...\n")
 
-    kw_map = seed_keywords()
+    seed_keywords()
 
     new_url_list, sitemap_titles = get_new_article_urls(
         limit=limit
@@ -547,7 +515,7 @@ def main(limit: int = 20, keep_latest: int = 20):
 
                 matched_kws = sync_news_keywords(
                     news_obj,
-                    kw_map,
+                    SOURCE,
                 )
 
                 print(

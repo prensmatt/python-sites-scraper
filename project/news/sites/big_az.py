@@ -40,6 +40,8 @@ from news.models import (
     NewsKeywordCombination,
 )
 
+from news.services.news_keyword_matcher import sync_news_keywords
+
 from telegram_bot.dispatcher import notify_telegram_subscribers
 from email_bot.dispatcher import notify_email_subscribers
 
@@ -279,44 +281,6 @@ def extract_listing_time(soup, article_url):
 # --------------------------------------------------
 # KEYWORDS
 # --------------------------------------------------
-
-def seed_keywords():
-    """
-    Return all database keywords, including custom
-    Telegram and email subscription keywords.
-    """
-
-    return list(Keyword.objects.all())
-
-
-def sync_news_keywords(news_obj, keywords):
-
-    matched_keywords = []
-
-    article_text = normalize_az(
-        f"{news_obj.title} "
-        f"{news_obj.description} "
-        f"{news_obj.content}"
-    )
-
-    for keyword in keywords:
-
-        keyword_text = normalize_az(keyword.name)
-
-        if keyword_text and keyword_text in article_text:
-
-            NewsKeywordCombination.objects.get_or_create(
-                news=news_obj,
-                keyword=keyword,
-                defaults={
-                    "source": SOURCE,
-                },
-            )
-
-            matched_keywords.append(keyword)
-
-    return matched_keywords
-
 
 # --------------------------------------------------
 # ARCHIVE OLD NEWS
@@ -621,8 +585,6 @@ def main(limit=20, keep_latest=20):
 
     print("\nStarting Big.az scraper...\n")
 
-    keywords = seed_keywords()
-
     article_times = get_article_urls()
 
     print(
@@ -697,7 +659,7 @@ def main(limit=20, keep_latest=20):
 
             matched_keywords = sync_news_keywords(
                 news_obj,
-                keywords,
+                SOURCE,
             )
 
             if matched_keywords:

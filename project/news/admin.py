@@ -115,3 +115,7 @@ class EmailNotificationAdmin(admin.ModelAdmin):
     list_filter = ("sent_at", "created_at")
     raw_id_fields = ("news",)
     ordering = ("-created_at", "-id")
+
+
+from news.models import KeywordAlias
+admin.site.register(KeywordAlias)
